@@ -42,6 +42,14 @@ public class ApiStreamController {
     }
 
     /**
+     * Diagnostics endpoint showing yt-dlp, ffmpeg, node, and cookies availability (no secrets exposed).
+     */
+    @GetMapping("/diagnostics")
+    public ResponseEntity<Map<String, Object>> diagnostics() {
+        return ResponseEntity.ok(videoDownloadService.getDiagnostics());
+    }
+
+    /**
      * Lists available resolutions for a YouTube video.
      */
     @GetMapping("/formats/{id}")

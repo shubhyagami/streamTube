@@ -69,9 +69,9 @@ public class WebController {
 
         List<VideoFormatOption> formats = null;
         try {
-            formats = videoDownloadService.getAvailableFormats(videoId);
+            formats = videoDownloadService.getAvailableFormats(videoId, 6_000L);
         } catch (Exception e) {
-            log.warn("Could not preload formats on /watch for {}: {}", videoId, e.getMessage());
+            log.info("Deferring format scan for {} to client API: {}", videoId, e.getMessage());
         }
         model.addAttribute("initialFormats", formats);
         return "watch";

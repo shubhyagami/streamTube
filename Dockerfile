@@ -20,8 +20,11 @@ RUN apk add --no-cache \
     ca-certificates \
     tzdata
 
-# Install latest yt-dlp
-RUN pip3 install --no-cache-dir --break-system-packages -U yt-dlp
+# Install latest yt-dlp + yt-dlp-ejs (JS challenge solver) and verify binaries at build time
+RUN pip3 install --no-cache-dir --break-system-packages -U yt-dlp yt-dlp-ejs \
+    && yt-dlp --version \
+    && ffmpeg -version | head -n 1 \
+    && node --version
 
 WORKDIR /app
 RUN mkdir -p /app/cache

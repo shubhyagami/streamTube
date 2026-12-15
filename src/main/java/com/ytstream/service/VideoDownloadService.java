@@ -108,6 +108,8 @@ public class VideoDownloadService {
     private final ConcurrentHashMap<String, CompletableFuture<List<VideoFormatOption>>> inFlightFormats = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, DownloadJob> jobs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, VideoMeta> videoMetaMap = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> preferredClientArgs = new ConcurrentHashMap<>();
+    private volatile String lastFormatError = "";
     private final Object historyLock = new Object();
     private final Path historyFile;
 
@@ -197,6 +199,14 @@ public class VideoDownloadService {
      * Lists available downloadable/streamable resolutions for a video via yt-dlp JSON metadata.
      */
     public List<VideoFormatOption> getAvailableFormats(String rawVideoId) {
+        return getAvailableFormats(rawVideoId, 55_000L);
+    }
+
+    /**
+     * Starts or joins an async format scan and waits up to waitMillis (useful on slow Render cold starts
+     * so /watch returns HTML quickly while the client /api/formats call finishes awaiting the same scan).
+     */
+    public List<VideoFormatOption> getAvailableFormats(String rawVideoId, long waitMillis) {
         String videoId = sanitizeVideoId(rawVideoId);
         CachedFormats cached = formatsCache.get(videoId);
         if (cached != null && !cached.isExpired()) {
@@ -209,10 +219,46 @@ public class VideoDownloadService {
         );
 
         try {
-            List<VideoFormatOption> list = future.get(45, TimeUnit.SECONDS);
+            List<VideoFormatOption> list = future.get(waitMillis, TimeUnit.MILLISECONDS);
             return refreshCachedFlags(videoId, list);
+        } catch (TimeoutException te) {
+            throw new RuntimeException("Format scan still in progress");
         } catch (Exception e) {
-            throw new RuntimeException("Failed to fetch video resolutions: " + e.getMessage(), e);
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            throw new RuntimeException(cause.getMessage(), cause);
+        }
+    }
+
+    public Map<String, Object> getDiagnostics() {
+        Map<String, Object> info = new LinkedHashMap<>();
+        String ytdlp = streamProxyService.getYtDlpCommand();
+        String ffmpeg = streamProxyService.getFfmpegCommand();
+        String node = streamProxyService.getNodeCommand();
+        String cookies = streamProxyService.getCookiesFilePath();
+
+        info.put("ytdlpCommand", ytdlp);
+        info.put("ytdlpVersion", readCommandVersion(ytdlp, "--version"));
+        info.put("ffmpegCommand", ffmpeg != null ? ffmpeg : "NOT FOUND");
+        info.put("nodeCommand", node != null ? node : "NOT FOUND");
+        info.put("cookiesConfigured", cookies != null);
+        info.put("cacheDir", cacheDir.toString());
+        info.put("lastFormatError", lastFormatError);
+        return info;
+    }
+
+    private String readCommandVersion(String cmd, String flag) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder(cmd, flag);
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String out;
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                out = r.readLine();
+            }
+            boolean done = p.waitFor(3, TimeUnit.SECONDS);
+            return (done && p.exitValue() == 0 && out != null) ? out.trim() : "UNAVAILABLE";
+        } catch (Exception e) {
+            return "ERROR: " + e.getMessage();
         }
     }
 
@@ -240,80 +286,124 @@ public class VideoDownloadService {
     private List<VideoFormatOption> fetchFormatsFromYtDlp(String videoId) {
         String videoUrl = "https://www.youtube.com/watch?v=" + videoId;
         String ytdlp = streamProxyService.getYtDlpCommand();
-        String ffmpeg = streamProxyService.getFfmpegCommand();
+        log.info("Scanning available resolutions for {} using [{}]", videoId, ytdlp);
 
+        String[] clientProfiles = new String[] {
+                null,                       // default yt-dlp web/ejs client (all resolutions 144p..4K)
+                "youtube:player_client=android_vr,tv,mweb",
+                "youtube:player_client=ios,android,web"
+        };
+
+        String lastErr = "";
+        for (String extractorArgs : clientProfiles) {
+            try {
+                JsonNode root = runYtDlpJson(videoUrl, ytdlp, extractorArgs);
+                JsonNode formatsNode = root.path("formats");
+                if (!formatsNode.isArray() || formatsNode.isEmpty()) {
+                    lastErr = "No downloadable formats found";
+                    continue;
+                }
+
+                List<VideoFormatOption> parsed = parseFormats(formatsNode);
+                if (parsed.isEmpty()) {
+                    VideoFormatOption fallback = new VideoFormatOption();
+                    fallback.setHeight(360);
+                    fallback.setWidth(640);
+                    fallback.setResolution("360p");
+                    fallback.setBadge("SD");
+                    fallback.setCodec("H.264");
+                    fallback.setFps(30);
+                    fallback.setFormatSelector("best[ext=mp4]/best");
+                    fallback.setEstimatedBytes(0);
+                    fallback.setSizeLabel("Auto size");
+                    fallback.setProgressive(true);
+                    fallback.setAudioLabel("Original Audio");
+                    parsed.add(fallback);
+                }
+
+                if (extractorArgs != null) {
+                    preferredClientArgs.put(videoId, extractorArgs);
+                } else {
+                    preferredClientArgs.remove(videoId);
+                }
+                formatsCache.put(videoId, new CachedFormats(parsed));
+                lastFormatError = "";
+                log.info("Found {} resolution options for {} (profile={})",
+                        parsed.size(), videoId, extractorArgs == null ? "default" : extractorArgs);
+                return parsed;
+            } catch (Exception e) {
+                lastErr = e.getMessage() != null ? e.getMessage() : "Unknown yt-dlp error";
+                log.warn("Format scan attempt ({}) failed for {}: {}",
+                        extractorArgs == null ? "default" : extractorArgs, videoId, lastErr);
+                if (isBotBlockError(lastErr) && streamProxyService.getCookiesFilePath() == null) {
+                    // No need to hammer extra profiles if datacenter IP requires cookies
+                    break;
+                }
+            }
+        }
+
+        if (isBotBlockError(lastErr)) {
+            lastErr = "YouTube blocked this server IP ('Sign in to confirm you're not a bot'). "
+                    + "If hosted on Render, set YTDLP_COOKIES_B64 or YTDLP_COOKIES (Netscape cookies.txt) in Render Environment Variables.";
+        }
+        lastFormatError = lastErr;
+        log.error("Format scan error for {}: {}", videoId, lastErr);
+        throw new RuntimeException(lastErr);
+    }
+
+    private boolean isBotBlockError(String msg) {
+        if (msg == null) return false;
+        String lower = msg.toLowerCase(Locale.ROOT);
+        return lower.contains("not a bot") || lower.contains("sign in to confirm");
+    }
+
+    private JsonNode runYtDlpJson(String videoUrl, String ytdlp, String extractorArgs) throws Exception {
         List<String> command = new ArrayList<>();
         command.add(ytdlp);
-        if (ffmpeg != null) {
-            command.add("--ffmpeg-location");
-            command.add(ffmpeg);
+        streamProxyService.appendCommonYtDlpArgs(command);
+        if (extractorArgs != null) {
+            command.add("--extractor-args");
+            command.add(extractorArgs);
+        } else if (streamProxyService.getNodeCommand() == null) {
+            command.add("--remote-components");
+            command.add("ejs:github");
         }
-        command.add("--no-warnings");
-        command.add("--no-check-certificates");
-        command.add("--no-playlist");
         command.add("--dump-single-json");
         command.add(videoUrl);
 
-        log.info("Scanning available resolutions for {} using [{}]", videoId, ytdlp);
-        try {
-            ProcessBuilder pb = new ProcessBuilder(command);
-            pb.redirectErrorStream(false);
-            Process process = pb.start();
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.redirectErrorStream(false);
+        Process process = pb.start();
 
-            StringBuilder stdout = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    stdout.append(line).append('\n');
-                }
-            }
-            StringBuilder stderr = new StringBuilder();
+        CompletableFuture<String> stderrFuture = CompletableFuture.supplyAsync(() -> {
+            StringBuilder sb = new StringBuilder();
             try (BufferedReader errReader = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
                 String line;
                 while ((line = errReader.readLine()) != null) {
-                    stderr.append(line).append('\n');
+                    sb.append(line).append('\n');
                 }
-            }
+            } catch (IOException ignored) {}
+            return sb.toString();
+        }, downloadExecutor);
 
-            boolean finished = process.waitFor(40, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                throw new RuntimeException("Timed out scanning video formats");
+        StringBuilder stdout = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                stdout.append(line).append('\n');
             }
-            if (process.exitValue() != 0 || stdout.isEmpty()) {
-                throw new RuntimeException("yt-dlp format scan failed: " + stderr.toString().trim());
-            }
-
-            JsonNode root = objectMapper.readTree(stdout.toString());
-            JsonNode formatsNode = root.path("formats");
-            if (!formatsNode.isArray() || formatsNode.isEmpty()) {
-                throw new RuntimeException("No downloadable formats found for video " + videoId);
-            }
-
-            List<VideoFormatOption> parsed = parseFormats(formatsNode);
-            if (parsed.isEmpty()) {
-                // Fallback default option
-                VideoFormatOption fallback = new VideoFormatOption();
-                fallback.setHeight(360);
-                fallback.setWidth(640);
-                fallback.setResolution("360p");
-                fallback.setBadge("SD");
-                fallback.setCodec("H.264");
-                fallback.setFps(30);
-                fallback.setFormatSelector("best[ext=mp4]/best");
-                fallback.setEstimatedBytes(0);
-                fallback.setSizeLabel("Auto size");
-                fallback.setProgressive(true);
-                parsed.add(fallback);
-            }
-
-            formatsCache.put(videoId, new CachedFormats(parsed));
-            log.info("Found {} resolution options for {}", parsed.size(), videoId);
-            return parsed;
-        } catch (Exception e) {
-            log.error("Format scan error for {}: {}", videoId, e.getMessage());
-            throw new RuntimeException(e.getMessage(), e);
         }
+
+        boolean finished = process.waitFor(40, TimeUnit.SECONDS);
+        if (!finished) {
+            process.destroyForcibly();
+            throw new RuntimeException("Timed out scanning video formats");
+        }
+        String stderr = stderrFuture.get(2, TimeUnit.SECONDS).trim();
+        if (process.exitValue() != 0 || stdout.isEmpty()) {
+            throw new RuntimeException(stderr.isEmpty() ? ("yt-dlp exited with code " + process.exitValue()) : stderr);
+        }
+        return objectMapper.readTree(stdout.toString());
     }
 
     private List<VideoFormatOption> parseFormats(JsonNode formatsNode) {
@@ -537,13 +627,12 @@ public class VideoDownloadService {
 
             List<String> command = new ArrayList<>();
             command.add(ytdlp);
-            if (ffmpeg != null) {
-                command.add("--ffmpeg-location");
-                command.add(ffmpeg);
+            streamProxyService.appendCommonYtDlpArgs(command);
+            String clientArgs = preferredClientArgs.get(job.videoId);
+            if (clientArgs != null) {
+                command.add("--extractor-args");
+                command.add(clientArgs);
             }
-            command.add("--no-warnings");
-            command.add("--no-check-certificates");
-            command.add("--no-playlist");
             command.add("--newline");
             command.add("--progress");
             command.add("--progress-template");

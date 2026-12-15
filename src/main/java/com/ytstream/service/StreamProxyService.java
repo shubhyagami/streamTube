@@ -15,7 +15,11 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,9 +36,16 @@ public class StreamProxyService {
     @Value("${ffmpeg.path:}")
     private String configuredFfmpegPath;
 
+    @Value("${ytdlp.cookies.path:}")
+    private String configuredCookiesPath;
+
     private String resolvedYtdlp = null;
     private String resolvedFfmpeg = null;
     private boolean checkedFfmpeg = false;
+    private String resolvedNode = null;
+    private boolean checkedNode = false;
+    private String resolvedCookiesPath = null;
+    private boolean checkedCookies = false;
 
     private static class CachedUrl {
         final String url;
@@ -150,6 +161,106 @@ public class StreamProxyService {
 
         log.info("ffmpeg not detected on system; progressive MP4 muxed streams will be used directly");
         return null;
+    }
+
+    /**
+     * Dynamically resolves Node.js binary for yt-dlp JS challenge solving.
+     */
+    public synchronized String getNodeCommand() {
+        if (checkedNode) return resolvedNode;
+        checkedNode = true;
+
+        if (isExecutableAvailable("node", "--version")) {
+            resolvedNode = "node";
+            log.info("Found node in system PATH");
+            return resolvedNode;
+        }
+        if (isExecutableAvailable("nodejs", "--version")) {
+            resolvedNode = "nodejs";
+            log.info("Found nodejs in system PATH");
+            return resolvedNode;
+        }
+        return null;
+    }
+
+    /**
+     * Resolves optional YouTube Netscape cookies file from path or Render env vars
+     * (YTDLP_COOKIES_PATH, /etc/secrets/cookies.txt, YTDLP_COOKIES_B64, or YTDLP_COOKIES).
+     */
+    public synchronized String getCookiesFilePath() {
+        if (checkedCookies) {
+            if (resolvedCookiesPath != null && new File(resolvedCookiesPath).exists()) {
+                return resolvedCookiesPath;
+            }
+        }
+        checkedCookies = true;
+
+        List<String> fileCandidates = new ArrayList<>();
+        if (configuredCookiesPath != null && !configuredCookiesPath.isBlank()) {
+            fileCandidates.add(configuredCookiesPath.trim());
+        }
+        String envPath = System.getenv("YTDLP_COOKIES_PATH");
+        if (envPath != null && !envPath.isBlank()) {
+            fileCandidates.add(envPath.trim());
+        }
+        fileCandidates.add("/etc/secrets/cookies.txt");
+        fileCandidates.add("./cookies.txt");
+        fileCandidates.add("./cache/cookies.txt");
+
+        for (String candidate : fileCandidates) {
+            File f = new File(candidate);
+            if (f.isFile() && f.length() > 0) {
+                resolvedCookiesPath = f.getAbsolutePath();
+                log.info("Using yt-dlp cookies file: {}", resolvedCookiesPath);
+                return resolvedCookiesPath;
+            }
+        }
+
+        // Check env-injected cookie contents (ideal for Render env vars)
+        try {
+            String rawB64 = System.getenv("YTDLP_COOKIES_B64");
+            String rawCookies = System.getenv("YTDLP_COOKIES");
+            String content = null;
+            if (rawB64 != null && !rawB64.isBlank()) {
+                content = new String(Base64.getDecoder().decode(rawB64.trim()), StandardCharsets.UTF_8);
+            } else if (rawCookies != null && !rawCookies.isBlank()) {
+                content = rawCookies;
+            }
+            if (content != null && !content.isBlank()) {
+                Path cacheDir = Path.of("cache").toAbsolutePath().normalize();
+                Files.createDirectories(cacheDir);
+                Path target = cacheDir.resolve("yt_cookies.txt");
+                Files.writeString(target, content, StandardCharsets.UTF_8);
+                resolvedCookiesPath = target.toString();
+                log.info("Loaded yt-dlp cookies from environment variable into {}", resolvedCookiesPath);
+                return resolvedCookiesPath;
+            }
+        } catch (Exception e) {
+            log.warn("Failed to materialize YTDLP_COOKIES env var: {}", e.getMessage());
+        }
+
+        return null;
+    }
+
+    public void appendCommonYtDlpArgs(List<String> command) {
+        String ffmpeg = getFfmpegCommand();
+        if (ffmpeg != null) {
+            command.add("--ffmpeg-location");
+            command.add(ffmpeg);
+        }
+        String node = getNodeCommand();
+        if (node != null) {
+            command.add("--js-runtimes");
+            command.add("node".equals(node) ? "node" : ("node:" + node));
+        }
+        String cookies = getCookiesFilePath();
+        if (cookies != null) {
+            command.add("--cookies");
+            command.add(cookies);
+        }
+        command.add("--no-warnings");
+        command.add("--no-check-certificates");
+        command.add("--no-playlist");
     }
 
     private boolean isExecutableAvailable(String command, String versionFlag) {
