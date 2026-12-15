@@ -56,7 +56,7 @@ public class ApiStreamController {
     @RequestMapping(value = "/formats/{id}", method = {RequestMethod.GET, RequestMethod.POST})
     public ResponseEntity<?> getFormats(@PathVariable("id") String id) {
         try {
-            Optional<List<VideoFormatOption>> maybeFormats = videoDownloadService.tryGetAvailableFormats(id, 8_000L);
+            Optional<List<VideoFormatOption>> maybeFormats = videoDownloadService.tryGetAvailableFormats(id, 4_000L);
             if (maybeFormats.isEmpty()) {
                 return ResponseEntity.accepted()
                         .header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")

@@ -16,6 +16,48 @@ function apiUrl(path) {
     return APP_BASE + String(path || '').replace(/^\/+/, '');
 }
 
+async function fetchJsonSafe(url) {
+    const sep = url.includes('?') ? '&' : '?';
+
+    async function doFetch(targetUrl, method) {
+        const res = await fetch(targetUrl, {
+            method,
+            cache: 'no-store',
+            credentials: 'same-origin'
+        });
+        const rawText = await res.text();
+        let data = null;
+        try {
+            data = rawText ? JSON.parse(rawText) : {};
+        } catch (e) {
+            data = null;
+        }
+        return { res, data, rawText };
+    }
+
+    let attempt;
+    try {
+        attempt = await doFetch(url, 'POST');
+        if (attempt.data === null || attempt.res.status === 405 || attempt.res.status === 403) {
+            attempt = await doFetch(`${url}${sep}_t=${Date.now()}`, 'GET');
+        }
+    } catch (postErr) {
+        attempt = await doFetch(`${url}${sep}_t=${Date.now()}`, 'GET');
+    }
+
+    if (attempt.data === null) {
+        const status = attempt.res.status;
+        if (status === 502 || status === 503 || status === 504) {
+            const err = new Error(`Server gateway timeout/waking (HTTP ${status}). Retrying...`);
+            err.isTransient = true;
+            throw err;
+        }
+        throw new Error(`Server returned non-JSON response (HTTP ${status}). Check /api/diagnostics.`);
+    }
+
+    return { res: attempt.res, data: attempt.data };
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     initSearch();
     initCacheAndHistoryManager();
@@ -299,26 +341,28 @@ function initPlayer() {
 
         try {
             const formatsUrl = apiUrl(`api/formats/${encodeURIComponent(videoId)}`);
-            const MAX_SCAN_POLLS = 18;
+            const MAX_SCAN_POLLS = 20;
             let finalFormats = null;
+            let transientErrors = 0;
 
             for (let attempt = 0; attempt < MAX_SCAN_POLLS; attempt++) {
-                let res;
+                let result;
                 try {
-                    res = await fetch(formatsUrl, {
-                        method: 'POST',
-                        cache: 'no-store',
-                        credentials: 'same-origin'
-                    });
-                } catch (postErr) {
-                    res = await fetch(`${formatsUrl}?_t=${Date.now()}`, {
-                        method: 'GET',
-                        cache: 'no-store',
-                        credentials: 'same-origin'
-                    });
+                    result = await fetchJsonSafe(formatsUrl);
+                    transientErrors = 0;
+                } catch (err) {
+                    if (err.isTransient && transientErrors < 4) {
+                        transientErrors++;
+                        if (resLoadingText) {
+                            resLoadingText.textContent = `SERVER STARTING / WAKING UP... (${transientErrors})`;
+                        }
+                        await new Promise(r => setTimeout(r, 2500));
+                        continue;
+                    }
+                    throw err;
                 }
 
-                const data = await res.json();
+                const { res, data } = result;
                 if (res.status === 202 || data.status === 'SCANNING') {
                     if (resLoadingText) {
                         resLoadingText.textContent = `SCANNING AVAILABLE RESOLUTIONS... (${attempt + 1})`;
@@ -327,7 +371,7 @@ function initPlayer() {
                     continue;
                 }
                 if (!res.ok || data.error) {
-                    throw new Error(data.error || 'Failed to scan resolutions');
+                    throw new Error(data.error || `Failed to scan resolutions (HTTP ${res.status})`);
                 }
                 finalFormats = data.formats || [];
                 break;
@@ -370,20 +414,7 @@ function initPlayer() {
 
         try {
             const downloadApiUrl = apiUrl(`api/download/${encodeURIComponent(videoId)}?res=${opt.height}`);
-            let startRes;
-            try {
-                startRes = await fetch(downloadApiUrl, {
-                    method: 'POST',
-                    credentials: 'same-origin'
-                });
-            } catch (postErr) {
-                // Fallback to GET if a strict corporate proxy blocks POST
-                startRes = await fetch(downloadApiUrl, {
-                    method: 'GET',
-                    credentials: 'same-origin'
-                });
-            }
-            const initialData = await startRes.json();
+            const { res: startRes, data: initialData } = await fetchJsonSafe(downloadApiUrl);
             if (!startRes.ok || initialData.error) {
                 throw new Error(initialData.error || 'Failed to start download');
             }

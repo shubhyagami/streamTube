@@ -69,7 +69,8 @@ public class WebController {
 
         List<VideoFormatOption> formats = null;
         try {
-            formats = videoDownloadService.tryGetAvailableFormats(videoId, 5_000L).orElse(null);
+            // Wait at most 1.5s so /watch renders fast even on slow Render CPUs while scan continues async
+            formats = videoDownloadService.tryGetAvailableFormats(videoId, 1_500L).orElse(null);
         } catch (Exception e) {
             log.info("Deferring format scan for {} to client API: {}", videoId, e.getMessage());
         }

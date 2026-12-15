@@ -35,5 +35,5 @@ COPY --from=build /app/target/*.jar /app/app.jar
 ENV PORT=8080
 EXPOSE 8080 10000
 
-# Container-aware JVM memory limits so 512MB Render plans don't OOM during yt-dlp/ffmpeg runs
-ENTRYPOINT ["sh", "-c", "exec java -XX:+UseContainerSupport -XX:MaxRAMPercentage=65.0 -Djava.net.preferIPv4Stack=true -Dserver.port=${PORT:-8080} -jar /app/app.jar"]
+# Cap JVM memory tightly (~192MB heap + SerialGC) so 512MB Render containers keep ~300MB free for yt-dlp/node/ffmpeg
+ENTRYPOINT ["sh", "-c", "exec java -Xms64m -Xmx192m -XX:MaxMetaspaceSize=96m -XX:+UseSerialGC -Djava.net.preferIPv4Stack=true -Dserver.port=${PORT:-8080} -jar /app/app.jar"]
