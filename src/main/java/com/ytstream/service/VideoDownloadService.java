@@ -14,12 +14,20 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.regex.Matcher;
@@ -40,8 +48,35 @@ public class VideoDownloadService {
 
     private final StreamProxyService streamProxyService;
     private final ObjectMapper objectMapper;
+    private final HttpClient httpClient;
     private final Path cacheDir;
     private final ExecutorService downloadExecutor = Executors.newCachedThreadPool();
+    private static final String IOS_USER_AGENT = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+    private static final String ANDROID_USER_AGENT = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
+
+    private static class DirectStreamPair {
+        final String videoUrl;
+        final String audioUrl;
+        final long videoBytes;
+        final long audioBytes;
+        final String videoExt;
+        final String userAgent;
+        final long timestamp;
+
+        DirectStreamPair(String videoUrl, String audioUrl, long videoBytes, long audioBytes, String videoExt, String userAgent) {
+            this.videoUrl = videoUrl;
+            this.audioUrl = audioUrl;
+            this.videoBytes = videoBytes;
+            this.audioBytes = audioBytes;
+            this.videoExt = videoExt;
+            this.userAgent = (userAgent != null && !userAgent.isBlank()) ? userAgent : IOS_USER_AGENT;
+            this.timestamp = System.currentTimeMillis();
+        }
+
+        boolean isExpired() {
+            return System.currentTimeMillis() - timestamp > 2 * 60 * 60 * 1000L;
+        }
+    }
 
     private static class CachedFormats {
         final List<VideoFormatOption> formats;
@@ -109,6 +144,7 @@ public class VideoDownloadService {
     private final ConcurrentHashMap<String, DownloadJob> jobs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, VideoMeta> videoMetaMap = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> preferredClientArgs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, DirectStreamPair> directStreams = new ConcurrentHashMap<>();
     private volatile String lastFormatError = "";
     private final Object historyLock = new Object();
     private final Path historyFile;
@@ -128,6 +164,10 @@ public class VideoDownloadService {
     public VideoDownloadService(StreamProxyService streamProxyService) {
         this.streamProxyService = streamProxyService;
         this.objectMapper = new ObjectMapper();
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
         this.cacheDir = Path.of("cache").toAbsolutePath().normalize();
         this.historyFile = cacheDir.resolve("history.json");
         try {
@@ -286,6 +326,22 @@ public class VideoDownloadService {
     }
 
     private List<VideoFormatOption> fetchFormatsFromYtDlp(String videoId) {
+        // 1. Fast, zero-Python/Node pure-Java Innertube scan (IOS then ANDROID) avoids OOM/timeouts on 512MB Render
+        String innertubeErr = "";
+        try {
+            List<VideoFormatOption> directFormats = fetchFormatsViaInnertube(videoId);
+            if (directFormats != null && !directFormats.isEmpty()) {
+                formatsCache.put(videoId, new CachedFormats(directFormats));
+                preferredClientArgs.remove(videoId);
+                lastFormatError = "";
+                log.info("Found {} resolution options for {} via Innertube", directFormats.size(), videoId);
+                return directFormats;
+            }
+        } catch (Exception e) {
+            innertubeErr = e.getMessage() != null ? e.getMessage() : "Innertube error";
+            log.info("Innertube scan unavailable for {} ({}); falling back to yt-dlp", videoId, innertubeErr);
+        }
+
         String videoUrl = "https://www.youtube.com/watch?v=" + videoId;
         String ytdlp = streamProxyService.getYtDlpCommand();
         log.info("Scanning available resolutions for {} using [{}]", videoId, ytdlp);
@@ -344,19 +400,211 @@ public class VideoDownloadService {
             }
         }
 
-        if (isBotBlockError(lastErr)) {
-            lastErr = "YouTube blocked this server IP ('Sign in to confirm you're not a bot'). "
-                    + "If hosted on Render, set YTDLP_COOKIES_B64 or YTDLP_COOKIES (Netscape cookies.txt) in Render Environment Variables.";
+        if ((isBotBlockError(innertubeErr) || isBotBlockError(lastErr)) && streamProxyService.getCookiesFilePath() == null) {
+            String detail = !innertubeErr.isBlank() ? innertubeErr : lastErr;
+            lastErr = "YouTube blocked this server IP (" + detail + "). "
+                    + "If hosted on Render, add YouTube Netscape cookies via YTDLP_COOKIES_B64, YTDLP_COOKIES, or /etc/secrets/cookies.txt and redeploy.";
         }
         lastFormatError = lastErr;
         log.error("Format scan error for {}: {}", videoId, lastErr);
         throw new RuntimeException(lastErr);
     }
 
+    private List<VideoFormatOption> fetchFormatsViaInnertube(String videoId) throws Exception {
+        String lastErr = "";
+        try {
+            return fetchFormatsViaInnertubeClient(videoId, "IOS", "20.10.4", IOS_USER_AGENT,
+                    "\"deviceModel\": \"iPhone16,2\", \"osName\": \"iPhone\", \"osVersion\": \"18.3.2.22D82\",");
+        } catch (Exception iosErr) {
+            lastErr = iosErr.getMessage() != null ? iosErr.getMessage() : "IOS error";
+        }
+        try {
+            return fetchFormatsViaInnertubeClient(videoId, "ANDROID", "20.10.38", ANDROID_USER_AGENT,
+                    "\"osName\": \"Android\", \"osVersion\": \"14\", \"androidSdkVersion\": 34,");
+        } catch (Exception androidErr) {
+            String msg = androidErr.getMessage() != null ? androidErr.getMessage() : "ANDROID error";
+            throw new RuntimeException(!lastErr.isBlank() ? (lastErr + " | " + msg) : msg);
+        }
+    }
+
+    private List<VideoFormatOption> fetchFormatsViaInnertubeClient(
+            String videoId, String clientName, String clientVersion, String userAgent, String extraClientFields) throws Exception {
+        String payload = """
+                {
+                    "context": {
+                        "client": {
+                            "clientName": %s,
+                            "clientVersion": %s,
+                            %s
+                            "hl": "en",
+                            "gl": "US"
+                        }
+                    },
+                    "videoId": %s,
+                    "contentCheckOk": true,
+                    "racyOk": true
+                }
+                """.formatted(
+                objectMapper.writeValueAsString(clientName),
+                objectMapper.writeValueAsString(clientVersion),
+                extraClientFields,
+                objectMapper.writeValueAsString(videoId)
+        );
+
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create("https://www.youtube.com/youtubei/v1/player"))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", userAgent)
+                .POST(HttpRequest.BodyPublishers.ofString(payload))
+                .timeout(Duration.ofSeconds(12))
+                .build();
+
+        HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() != 200) {
+            throw new RuntimeException("Innertube HTTP " + resp.statusCode());
+        }
+
+        JsonNode root = objectMapper.readTree(resp.body());
+        String status = root.path("playabilityStatus").path("status").asText("");
+        if (!"OK".equalsIgnoreCase(status)) {
+            String reason = root.path("playabilityStatus").path("reason").asText(status);
+            throw new RuntimeException("Innertube playability: " + reason);
+        }
+
+        JsonNode streamingData = root.path("streamingData");
+        List<JsonNode> allFormats = new ArrayList<>();
+        streamingData.path("adaptiveFormats").forEach(allFormats::add);
+        streamingData.path("formats").forEach(allFormats::add);
+        if (allFormats.isEmpty()) {
+            throw new RuntimeException("Innertube returned no formats");
+        }
+
+        // Pick best original audio track (reject dubbed tracks where audioIsDefault == false)
+        JsonNode chosenAudio = null;
+        int bestAudioScore = Integer.MIN_VALUE;
+        for (JsonNode f : allFormats) {
+            String mime = f.path("mimeType").asText("").toLowerCase(Locale.ROOT);
+            String url = f.path("url").asText("");
+            if (!mime.startsWith("audio/") || url.isBlank()) continue;
+
+            int score = 0;
+            JsonNode audioTrack = f.path("audioTrack");
+            if (!audioTrack.isMissingNode() && audioTrack.isObject()) {
+                boolean isDef = audioTrack.path("audioIsDefault").asBoolean(false);
+                String disp = audioTrack.path("displayName").asText("").toLowerCase(Locale.ROOT);
+                score += isDef ? 100_000 : -100_000;
+                if (disp.contains("original")) score += 50_000;
+            } else {
+                score += 20_000;
+            }
+            if (mime.contains("mp4a")) score += 5_000;
+            if (f.path("itag").asInt(0) == 140) score += 1_000;
+            score += (int) (f.path("averageBitrate").asLong(f.path("bitrate").asLong(0)) / 1000L);
+
+            if (score > bestAudioScore) {
+                bestAudioScore = score;
+                chosenAudio = f;
+            }
+        }
+
+        String audioUrl = chosenAudio != null ? chosenAudio.path("url").asText("") : "";
+        String audioItag = chosenAudio != null ? String.valueOf(chosenAudio.path("itag").asInt(140)) : "140";
+        long audioBytes = chosenAudio != null ? parseLongSafe(chosenAudio.path("contentLength").asText("0")) : 0L;
+        String audioLabel = "Original Audio";
+        if (chosenAudio != null) {
+            String disp = chosenAudio.path("audioTrack").path("displayName").asText("");
+            String trackId = chosenAudio.path("audioTrack").path("id").asText("");
+            if (!disp.isBlank()) {
+                audioLabel = disp.toLowerCase(Locale.ROOT).contains("original") ? disp : ("Original (" + disp + ")");
+            } else if (!trackId.isBlank()) {
+                audioLabel = "Original (" + trackId.split("\\.")[0] + ")";
+            }
+        }
+
+        Map<Integer, List<JsonNode>> byHeight = new HashMap<>();
+        for (JsonNode f : allFormats) {
+            String mime = f.path("mimeType").asText("").toLowerCase(Locale.ROOT);
+            int height = f.path("height").asInt(0);
+            String url = f.path("url").asText("");
+            if (!mime.startsWith("video/") || height < 144 || url.isBlank()) continue;
+            byHeight.computeIfAbsent(height, k -> new ArrayList<>()).add(f);
+        }
+
+        List<VideoFormatOption> result = new ArrayList<>();
+        List<Integer> heights = new ArrayList<>(byHeight.keySet());
+        heights.sort(Comparator.reverseOrder());
+
+        for (int height : heights) {
+            JsonNode best = byHeight.get(height).stream()
+                    .max(Comparator.comparingInt(this::scoreInnertubeVideo)
+                            .thenComparingInt(n -> n.path("fps").asInt(0))
+                            .thenComparingLong(n -> n.path("bitrate").asLong(0)))
+                    .orElse(null);
+            if (best == null) continue;
+
+            String videoUrl = best.path("url").asText("");
+            int videoItag = best.path("itag").asInt(0);
+            int width = best.path("width").asInt(0);
+            int fps = best.path("fps").asInt(30);
+            String mime = best.path("mimeType").asText("");
+            long videoBytes = parseLongSafe(best.path("contentLength").asText("0"));
+
+            boolean progressive = !best.path("audioQuality").asText("").isBlank() && best.path("mimeType").asText("").contains(",");
+            // Adaptive formats in streamingData.adaptiveFormats are video-only
+            if (audioUrl.isBlank() && !progressive) continue;
+
+            long totalBytes = progressive ? videoBytes : ((videoBytes > 0 && audioBytes > 0) ? videoBytes + audioBytes : videoBytes);
+            String codecName = codecFromMime(mime);
+            String videoExt = mime.toLowerCase(Locale.ROOT).contains("webm") ? "webm" : "mp4";
+
+            VideoFormatOption option = new VideoFormatOption();
+            option.setHeight(height);
+            option.setWidth(width);
+            option.setResolution(height + "p");
+            option.setBadge(badgeForHeight(height));
+            option.setCodec(codecName);
+            option.setFps(fps > 0 ? fps : 30);
+            option.setFormatSelector(progressive
+                    ? String.valueOf(videoItag)
+                    : (videoItag + "+" + audioItag + "/bestvideo[height<=" + height + "]+bestaudio[format_note*=original]/best[height<=" + height + "]"));
+            option.setEstimatedBytes(totalBytes);
+            option.setSizeLabel(totalBytes > 0 ? formatBytes(totalBytes) : "Est. stream");
+            option.setProgressive(progressive);
+            option.setAudioLabel(audioLabel);
+            result.add(option);
+
+            directStreams.put(videoId + "_" + height,
+                    new DirectStreamPair(videoUrl, progressive ? "" : audioUrl, videoBytes, progressive ? 0L : audioBytes, videoExt, userAgent));
+        }
+
+        return result;
+    }
+
+    private int scoreInnertubeVideo(JsonNode f) {
+        String mime = f.path("mimeType").asText("").toLowerCase(Locale.ROOT);
+        int score = 0;
+        if (mime.contains("video/mp4")) score += 200;
+        if (mime.contains("avc1")) score += 300;
+        else if (mime.contains("av01")) score += 150;
+        else if (mime.contains("vp9") || mime.contains("vp09")) score += 100;
+        return score;
+    }
+
+    private String codecFromMime(String mime) {
+        String lower = mime == null ? "" : mime.toLowerCase(Locale.ROOT);
+        if (lower.contains("avc1")) return "H.264";
+        if (lower.contains("av01")) return "AV1";
+        if (lower.contains("vp9") || lower.contains("vp09")) return "VP9";
+        return "MP4";
+    }
+
     private boolean isBotBlockError(String msg) {
         if (msg == null) return false;
         String lower = msg.toLowerCase(Locale.ROOT);
-        return lower.contains("not a bot") || lower.contains("sign in to confirm");
+        return lower.contains("not a bot")
+                || lower.contains("sign in to confirm")
+                || lower.contains("login_required")
+                || lower.contains("failed to extract any player response");
     }
 
     private JsonNode runYtDlpJson(String videoUrl, String ytdlp, String extractorArgs) throws Exception {
@@ -625,10 +873,30 @@ public class VideoDownloadService {
             broadcastJob(job);
 
             tempDir = Files.createTempDirectory(cacheDir, "dl_" + job.jobId + "_");
+
+            // Try fast pure-Java direct chunked download + ffmpeg -c copy first when Innertube URLs exist
+            DirectStreamPair directPair = directStreams.get(job.jobId);
+            String ffmpeg = streamProxyService.getFfmpegCommand();
+            if (directPair != null && !directPair.isExpired() && (directPair.audioUrl.isBlank() || ffmpeg != null)) {
+                try {
+                    Path producedDirect = downloadAndMuxDirect(job, directPair, tempDir, ffmpeg);
+                    if ("CANCELLED".equals(job.status)) return;
+                    if (producedDirect != null && Files.size(producedDirect) > 0) {
+                        Path target = getCachedVideoPath(job.videoId, height);
+                        Files.move(producedDirect, target, StandardCopyOption.REPLACE_EXISTING);
+                        finishJobReady(job, target);
+                        return;
+                    }
+                } catch (Exception directErr) {
+                    if ("CANCELLED".equals(job.status)) return;
+                    log.warn("Direct Innertube download fallback to yt-dlp for {}: {}", job.jobId, directErr.getMessage());
+                    directStreams.remove(job.jobId);
+                }
+            }
+
             String outputTemplate = tempDir.resolve("media.%(ext)s").toString();
 
             String ytdlp = streamProxyService.getYtDlpCommand();
-            String ffmpeg = streamProxyService.getFfmpegCommand();
 
             List<String> command = new ArrayList<>();
             command.add(ytdlp);
@@ -800,20 +1068,7 @@ public class VideoDownloadService {
 
             Path target = getCachedVideoPath(job.videoId, height);
             Files.move(produced, target, StandardCopyOption.REPLACE_EXISTING);
-
-            long finalSize = Files.size(target);
-            job.fileSizeBytes = finalSize;
-            job.totalSize = formatBytes(finalSize);
-            job.downloadedSize = job.totalSize;
-            job.percent = 100.0;
-            job.speed = "";
-            job.eta = "00:00";
-            job.status = "READY";
-            job.stageText = "READY TO PLAY";
-            recordHistory(job.videoId, height, finalSize);
-            broadcastJob(job);
-            completeEmitters(job);
-            log.info("Download job {} ready ({} bytes)", job.jobId, finalSize);
+            finishJobReady(job, target);
         } catch (Exception e) {
             if (!"CANCELLED".equals(job.status)) {
                 log.error("Download job {} failed: {}", job.jobId, e.getMessage());
@@ -826,6 +1081,171 @@ public class VideoDownloadService {
         } finally {
             job.process = null;
             deleteDirectoryQuietly(tempDir);
+        }
+    }
+
+    private void finishJobReady(DownloadJob job, Path target) throws IOException {
+        long finalSize = Files.size(target);
+        job.fileSizeBytes = finalSize;
+        job.totalSize = formatBytes(finalSize);
+        job.downloadedSize = job.totalSize;
+        job.percent = 100.0;
+        job.speed = "";
+        job.eta = "00:00";
+        job.status = "READY";
+        job.stageText = "READY TO PLAY";
+        recordHistory(job.videoId, job.height, finalSize);
+        broadcastJob(job);
+        completeEmitters(job);
+        log.info("Download job {} ready ({} bytes)", job.jobId, finalSize);
+    }
+
+    private Path downloadAndMuxDirect(DownloadJob job, DirectStreamPair pair, Path tempDir, String ffmpeg) throws Exception {
+        boolean hasAudio = pair.audioUrl != null && !pair.audioUrl.isBlank();
+        long combinedExpected = pair.videoBytes + pair.audioBytes;
+        if (combinedExpected > 0) {
+            job.totalSize = formatBytes(combinedExpected);
+        }
+
+        Path videoFile = tempDir.resolve("video." + pair.videoExt);
+        job.stageText = "DOWNLOADING " + job.resolution + " STREAM...";
+        broadcastJob(job);
+        downloadGoogleVideoRangeChunks(job, pair.videoUrl, pair.userAgent, videoFile, pair.videoBytes, 0.0, hasAudio ? 80.0 : 96.0);
+        if ("CANCELLED".equals(job.status)) return null;
+
+        if (!hasAudio) {
+            if (ffmpeg != null && "mp4".equalsIgnoreCase(pair.videoExt)) {
+                Path fastOut = tempDir.resolve("fast.mp4");
+                runFfmpegRemux(job, ffmpeg, List.of(ffmpeg, "-y", "-i", videoFile.toString(), "-c", "copy", "-movflags", "+faststart", fastOut.toString()));
+                return fastOut;
+            }
+            return videoFile;
+        }
+
+        Path audioFile = tempDir.resolve("audio.m4a");
+        job.stageText = "DOWNLOADING ORIGINAL AUDIO...";
+        broadcastJob(job);
+        downloadGoogleVideoRangeChunks(job, pair.audioUrl, pair.userAgent, audioFile, pair.audioBytes, 80.0, 94.0);
+        if ("CANCELLED".equals(job.status)) return null;
+
+        job.status = "MUXING";
+        job.percent = 95.0;
+        job.stageText = "MUXING MP4 CHUNKS & FASTSTART...";
+        job.speed = "";
+        job.eta = "";
+        broadcastJob(job);
+
+        Path mergedOut = tempDir.resolve("merged.mp4");
+        runFfmpegRemux(job, ffmpeg, List.of(
+                ffmpeg, "-y",
+                "-i", videoFile.toString(),
+                "-i", audioFile.toString(),
+                "-c", "copy",
+                "-movflags", "+faststart",
+                mergedOut.toString()
+        ));
+        return mergedOut;
+    }
+
+    private void downloadGoogleVideoRangeChunks(DownloadJob job, String urlStr, String userAgent, Path destFile,
+                                                long expectedTotal, double pctStart, double pctEnd) throws Exception {
+        final long CHUNK_SIZE = 4L * 1024L * 1024L; // 4 MiB chunks avoid YouTube single-stream throttling
+        long offset = 0;
+        long total = expectedTotal;
+        long startTimeMs = System.currentTimeMillis();
+        long lastBroadcastMs = 0;
+
+        try (OutputStream out = Files.newOutputStream(destFile)) {
+            byte[] buf = new byte[65536];
+            while (!"CANCELLED".equals(job.status)) {
+                long end = (total > 0) ? Math.min(offset + CHUNK_SIZE - 1, total - 1) : (offset + CHUNK_SIZE - 1);
+                HttpURLConnection conn = (HttpURLConnection) URI.create(urlStr).toURL().openConnection();
+                conn.setConnectTimeout(10_000);
+                conn.setReadTimeout(25_000);
+                conn.setRequestProperty("User-Agent", userAgent);
+                conn.setRequestProperty("Range", "bytes=" + offset + "-" + end);
+
+                int code = conn.getResponseCode();
+                if (code == 403 || code == 410) {
+                    conn.disconnect();
+                    throw new RuntimeException("Upstream HTTP " + code);
+                }
+                if (code != 200 && code != 206) {
+                    conn.disconnect();
+                    throw new RuntimeException("Unexpected HTTP " + code);
+                }
+
+                String contentRange = conn.getHeaderField("Content-Range");
+                if (contentRange != null) {
+                    int slash = contentRange.lastIndexOf('/');
+                    if (slash > 0) {
+                        long parsed = parseLongSafe(contentRange.substring(slash + 1));
+                        if (parsed > 0) total = parsed;
+                    }
+                } else if (code == 200 && total <= 0) {
+                    long cl = conn.getContentLengthLong();
+                    if (cl > 0) total = cl;
+                }
+
+                long sliceBytes = 0;
+                try (InputStream in = conn.getInputStream()) {
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        if ("CANCELLED".equals(job.status)) {
+                            conn.disconnect();
+                            return;
+                        }
+                        out.write(buf, 0, read);
+                        offset += read;
+                        sliceBytes += read;
+
+                        long now = System.currentTimeMillis();
+                        if (now - lastBroadcastMs >= 160) {
+                            lastBroadcastMs = now;
+                            double elapsedSec = Math.max(0.2, (now - startTimeMs) / 1000.0);
+                            double bytesPerSec = offset / elapsedSec;
+                            double frac = total > 0 ? Math.min(1.0, (double) offset / total) : 0.5;
+                            job.percent = Math.max(job.percent, pctStart + frac * (pctEnd - pctStart));
+                            job.downloadedSize = formatBytes(offset);
+                            if (total > 0) job.totalSize = formatBytes(total);
+                            job.speed = formatBytes((long) bytesPerSec) + "/s";
+                            if (total > offset && bytesPerSec > 0) {
+                                long etaSec = (long) ((total - offset) / bytesPerSec);
+                                job.eta = String.format("%02d:%02d", etaSec / 60, etaSec % 60);
+                            }
+                            broadcastJob(job);
+                        }
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+
+                if (code == 200 || sliceBytes == 0 || (total > 0 && offset >= total)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    private void runFfmpegRemux(DownloadJob job, String ffmpeg, List<String> cmd) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        job.process = p;
+        StringBuilder out = new StringBuilder();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (out.length() < 1500) out.append(line).append('\n');
+            }
+        }
+        boolean done = p.waitFor(120, TimeUnit.SECONDS);
+        if (!done) {
+            p.destroyForcibly();
+            throw new RuntimeException("ffmpeg mux timed out");
+        }
+        if (p.exitValue() != 0) {
+            throw new RuntimeException("ffmpeg mux failed: " + lastLine(out.toString()));
         }
     }
 
