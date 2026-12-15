@@ -51,12 +51,20 @@ public class ApiStreamController {
 
     /**
      * Lists available resolutions for a YouTube video.
+     * Returns 202 SCANNING if yt-dlp is still working in the background so proxies never time out.
      */
-    @GetMapping("/formats/{id}")
+    @RequestMapping(value = "/formats/{id}", method = {RequestMethod.GET, RequestMethod.POST})
     public ResponseEntity<?> getFormats(@PathVariable("id") String id) {
         try {
-            List<VideoFormatOption> formats = videoDownloadService.getAvailableFormats(id);
-            return ResponseEntity.ok(Map.of("videoId", id, "formats", formats));
+            Optional<List<VideoFormatOption>> maybeFormats = videoDownloadService.tryGetAvailableFormats(id, 8_000L);
+            if (maybeFormats.isEmpty()) {
+                return ResponseEntity.accepted()
+                        .header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                        .body(Map.of("videoId", id, "status", "SCANNING"));
+            }
+            return ResponseEntity.ok()
+                    .header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                    .body(Map.of("videoId", id, "status", "READY", "formats", maybeFormats.get()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         } catch (Exception e) {

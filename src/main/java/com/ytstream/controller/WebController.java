@@ -69,7 +69,7 @@ public class WebController {
 
         List<VideoFormatOption> formats = null;
         try {
-            formats = videoDownloadService.getAvailableFormats(videoId, 6_000L);
+            formats = videoDownloadService.tryGetAvailableFormats(videoId, 5_000L).orElse(null);
         } catch (Exception e) {
             log.info("Deferring format scan for {} to client API: {}", videoId, e.getMessage());
         }

@@ -294,16 +294,50 @@ function initPlayer() {
             }
         }
 
+        const resLoadingText = resLoading ? resLoading.querySelector('.loading-text') : null;
+        if (resLoadingText) resLoadingText.textContent = 'SCANNING AVAILABLE RESOLUTIONS...';
+
         try {
-            const res = await fetch(apiUrl(`api/formats/${encodeURIComponent(videoId)}`), {
-                credentials: 'same-origin'
-            });
-            const data = await res.json();
-            if (!res.ok || data.error) {
-                throw new Error(data.error || 'Failed to scan resolutions');
+            const formatsUrl = apiUrl(`api/formats/${encodeURIComponent(videoId)}`);
+            const MAX_SCAN_POLLS = 18;
+            let finalFormats = null;
+
+            for (let attempt = 0; attempt < MAX_SCAN_POLLS; attempt++) {
+                let res;
+                try {
+                    res = await fetch(formatsUrl, {
+                        method: 'POST',
+                        cache: 'no-store',
+                        credentials: 'same-origin'
+                    });
+                } catch (postErr) {
+                    res = await fetch(`${formatsUrl}?_t=${Date.now()}`, {
+                        method: 'GET',
+                        cache: 'no-store',
+                        credentials: 'same-origin'
+                    });
+                }
+
+                const data = await res.json();
+                if (res.status === 202 || data.status === 'SCANNING') {
+                    if (resLoadingText) {
+                        resLoadingText.textContent = `SCANNING AVAILABLE RESOLUTIONS... (${attempt + 1})`;
+                    }
+                    await new Promise(r => setTimeout(r, 1500));
+                    continue;
+                }
+                if (!res.ok || data.error) {
+                    throw new Error(data.error || 'Failed to scan resolutions');
+                }
+                finalFormats = data.formats || [];
+                break;
             }
 
-            renderResolutionCards(data.formats || []);
+            if (finalFormats === null) {
+                throw new Error('Resolution scan is taking too long on server. Click Retry Scan.');
+            }
+
+            renderResolutionCards(finalFormats);
         } catch (err) {
             resLoading.style.display = 'none';
             resError.style.display = 'flex';

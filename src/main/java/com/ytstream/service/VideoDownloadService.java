@@ -199,18 +199,20 @@ public class VideoDownloadService {
      * Lists available downloadable/streamable resolutions for a video via yt-dlp JSON metadata.
      */
     public List<VideoFormatOption> getAvailableFormats(String rawVideoId) {
-        return getAvailableFormats(rawVideoId, 55_000L);
+        return tryGetAvailableFormats(rawVideoId, 60_000L)
+                .orElseThrow(() -> new RuntimeException("Timed out waiting for format scan"));
     }
 
     /**
-     * Starts or joins an async format scan and waits up to waitMillis (useful on slow Render cold starts
-     * so /watch returns HTML quickly while the client /api/formats call finishes awaiting the same scan).
+     * Starts or joins an async format scan and waits up to waitMillis.
+     * Returns Optional.empty() when the scan is still running in the background so controllers
+     * can return HTTP 202 SCANNING instead of blocking past Render's proxy timeout.
      */
-    public List<VideoFormatOption> getAvailableFormats(String rawVideoId, long waitMillis) {
+    public Optional<List<VideoFormatOption>> tryGetAvailableFormats(String rawVideoId, long waitMillis) {
         String videoId = sanitizeVideoId(rawVideoId);
         CachedFormats cached = formatsCache.get(videoId);
         if (cached != null && !cached.isExpired()) {
-            return refreshCachedFlags(videoId, cached.formats);
+            return Optional.of(refreshCachedFlags(videoId, cached.formats));
         }
 
         CompletableFuture<List<VideoFormatOption>> future = inFlightFormats.computeIfAbsent(videoId, id ->
@@ -220,9 +222,9 @@ public class VideoDownloadService {
 
         try {
             List<VideoFormatOption> list = future.get(waitMillis, TimeUnit.MILLISECONDS);
-            return refreshCachedFlags(videoId, list);
+            return Optional.of(refreshCachedFlags(videoId, list));
         } catch (TimeoutException te) {
-            throw new RuntimeException("Format scan still in progress");
+            return Optional.empty();
         } catch (Exception e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             throw new RuntimeException(cause.getMessage(), cause);
@@ -394,12 +396,15 @@ public class VideoDownloadService {
             }
         }
 
-        boolean finished = process.waitFor(40, TimeUnit.SECONDS);
+        boolean finished = process.waitFor(30, TimeUnit.SECONDS);
         if (!finished) {
             process.destroyForcibly();
             throw new RuntimeException("Timed out scanning video formats");
         }
-        String stderr = stderrFuture.get(2, TimeUnit.SECONDS).trim();
+        String stderr = "";
+        try {
+            stderr = stderrFuture.get(2, TimeUnit.SECONDS).trim();
+        } catch (Exception ignored) {}
         if (process.exitValue() != 0 || stdout.isEmpty()) {
             throw new RuntimeException(stderr.isEmpty() ? ("yt-dlp exited with code " + process.exitValue()) : stderr);
         }
