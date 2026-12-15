@@ -1,0 +1,14 @@
+target/
+bin/
+cache/
+logs/
+gui/
+*.jar
+*.exe
+*.log
+.git/
+.idea/
+.vscode/
+streamtube-gui.properties
+build-gui.*
+start-gui.*

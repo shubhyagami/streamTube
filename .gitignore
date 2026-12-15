@@ -2,6 +2,13 @@
 target/
 *.jar
 !yt-stream.jar
+!streamtube-gui.jar
+gui/out/
+
+# Runtime logs & downloaded stream cache
+logs/
+cache/
+streamtube-gui.properties
 
 # Binaries
 bin/

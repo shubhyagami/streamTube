@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en" xmlns:th="http://www.thymeleaf.org">
-<head th:replace="~{fragments/layout :: head('FEED:// ' + ${video.title} + ' — CYBER//STREAM')}"></head>
+<head th:replace="~{fragments/layout :: head('FEED:// ' + ${video.title} + ' — ' + ${brandName})}"></head>
 <body class="cyber-body">
     <div class="cyber-grid-overlay"></div>
     <div class="cyber-scanlines"></div>
@@ -17,26 +17,157 @@
                     <div class="player-main">
                         <!-- HUD Target Header -->
                         <div class="player-hud-header">
-                            <span class="hud-tag">// STREAM.FEED</span>
-                            <span class="hud-res" th:text="'TARGET.ID://' + ${video.id}">TARGET.ID://v-0</span>
-                            <span class="hud-status">[NEURAL_LINK: STABLE]</span>
+                            <div class="hud-left-meta">
+                                <span class="hud-tag">// STREAM.FEED</span>
+                                <span class="hud-res" th:text="'TARGET.ID://' + ${video.id}">TARGET.ID://v-0</span>
+                            </div>
+                            <div class="hud-right-controls">
+                                <span class="hud-chunk-telemetry" id="hud-chunk-telemetry" style="display:none;">[HTTP 206 CHUNKS: IDLE]</span>
+                                <button type="button" class="hud-change-res-btn" id="change-res-btn" style="display:none;" title="Switch stream resolution">
+                                    <span id="hud-active-res">720p</span> // CHANGE
+                                </button>
+                                <span class="hud-status" id="hud-status">[SELECT RESOLUTION]</span>
+                            </div>
                         </div>
 
                         <!-- Video Player Frame with Cyber Corners -->
                         <div class="video-player-container cyber-player-frame" id="video-player-container">
                             <video id="video-player"
-                                   controls
-                                   autoplay
                                    playsinline
-                                   preload="metadata"
+                                   preload="auto"
                                    crossorigin="anonymous"
+                                   th:poster="${video.thumbnail}"
                                    th:data-video-id="${video.id}">
                                 Your browser does not support the video tag.
                             </video>
-                            <div class="player-loading-overlay cyber-loading" id="player-loading" style="display:flex;">
-                                <div class="cyber-spinner"></div>
-                                <div class="loading-text">DECRYPTING NEURAL STREAM CHUNKS...</div>
+
+                            <!-- Center Action Flash (Play / Pause / -10s / +10s) -->
+                            <div class="vp-center-flash" id="vp-center-flash" aria-hidden="true"></div>
+
+                            <!-- Custom Cyberpunk Video Controls Deck -->
+                            <div class="vp-controls" id="vp-controls">
+                                <div class="vp-progress-wrap" id="vp-progress-wrap" title="Click or drag to seek">
+                                    <div class="vp-progress-track">
+                                        <div class="vp-progress-buffered" id="vp-progress-buffered"></div>
+                                        <div class="vp-progress-played" id="vp-progress-played">
+                                            <span class="vp-progress-thumb"></span>
+                                        </div>
+                                    </div>
+                                    <div class="vp-hover-time" id="vp-hover-time">0:00</div>
+                                </div>
+
+                                <div class="vp-controls-row">
+                                    <div class="vp-left-group">
+                                        <button type="button" class="vp-btn vp-play-btn" id="vp-play-btn" title="Play / Pause (Space or K)">▶</button>
+                                        <button type="button" class="vp-btn vp-skip-btn" id="vp-back-btn" title="Rewind 10s (J or ←)">-10s</button>
+                                        <button type="button" class="vp-btn vp-skip-btn" id="vp-fwd-btn" title="Forward 10s (L or →)">+10s</button>
+
+                                        <div class="vp-volume-group">
+                                            <button type="button" class="vp-btn" id="vp-mute-btn" title="Mute / Unmute (M)">🔊</button>
+                                            <input type="range" class="vp-volume-slider" id="vp-volume-slider" min="0" max="1" step="0.05" value="1" title="Volume (↑ / ↓)"/>
+                                        </div>
+
+                                        <div class="vp-time-readout" id="vp-time-readout">
+                                            <span id="vp-current-time">0:00</span>
+                                            <span class="vp-time-sep">/</span>
+                                            <span id="vp-duration">0:00</span>
+                                        </div>
+                                    </div>
+
+                                    <div class="vp-right-group">
+                                        <button type="button" class="vp-pill-btn" id="vp-speed-btn" title="Playback speed">1.0x</button>
+                                        <button type="button" class="vp-pill-btn" id="vp-res-badge-btn" title="Switch resolution" style="display:none;">720p</button>
+                                        <button type="button" class="vp-btn" id="vp-pip-btn" title="Picture-in-Picture">⧉</button>
+                                        <button type="button" class="vp-btn" id="vp-fullscreen-btn" title="Fullscreen (F)">⛶</button>
+                                    </div>
+                                </div>
                             </div>
+
+                            <!-- Multi-Stage Stream Overlay: Resolution Picker -> Download Progress -> Ready to Play -->
+                            <div class="stream-stage-overlay" id="stream-stage-overlay">
+                                <div class="stage-backdrop" th:if="${video.thumbnail != null and !video.thumbnail.isEmpty()}"
+                                     th:style="'background-image: url(' + ${video.thumbnail} + ');'"></div>
+                                <div class="stage-scrim"></div>
+
+                                <!-- Stage 1: Resolution Picker -->
+                                <div class="stage-panel active" id="stage-resolution">
+                                    <div class="stage-header">
+                                        <span class="stage-badge">// STEP 01 :: STREAM CONFIGURATION</span>
+                                        <h2 class="stage-title">SELECT RESOLUTION TO DOWNLOAD &amp; STREAM</h2>
+                                        <p class="stage-subtitle" th:text="${video.title}">Video Title</p>
+                                    </div>
+
+                                    <div class="stage-options-bar">
+                                        <label class="cyber-checkbox-wrap" title="Start playing automatically as soon as download finishes">
+                                            <input type="checkbox" id="autoplay-when-ready" checked/>
+                                            <span class="cyber-checkbox-box"></span>
+                                            <span>AUTO-PLAY WHEN READY</span>
+                                        </label>
+                                        <span class="chunk-mode-pill">MODE: CONTINUOUS CHUNK STREAM (HTTP 206)</span>
+                                    </div>
+
+                                    <div class="res-loading" id="res-loading">
+                                        <div class="cyber-spinner"></div>
+                                        <div class="loading-text">SCANNING AVAILABLE RESOLUTIONS...</div>
+                                    </div>
+
+                                    <div class="res-error" id="res-error" style="display:none;">
+                                        <div class="error-msg" id="res-error-msg">Failed to scan resolutions.</div>
+                                        <button type="button" class="cyber-btn-primary" id="res-retry-btn">[RETRY SCAN]</button>
+                                    </div>
+
+                                    <div class="resolution-grid" id="resolution-grid" style="display:none;"></div>
+                                </div>
+
+                                <!-- Stage 2: Download Progress Bar -->
+                                <div class="stage-panel" id="stage-progress">
+                                    <div class="stage-header">
+                                        <span class="stage-badge cyan">// STEP 02 :: ACQUIRING MEDIA STREAM</span>
+                                        <h2 class="stage-title">DOWNLOADING <span class="highlight-yellow" id="dl-res-label">720p</span></h2>
+                                        <p class="stage-subtitle" id="dl-stage-text">CONNECTING TO STREAM...</p>
+                                    </div>
+
+                                    <div class="dl-progress-card">
+                                        <div class="dl-progress-top">
+                                            <span class="dl-status-label" id="dl-status-chip">DOWNLOADING</span>
+                                            <span class="dl-percent-readout" id="dl-percent">0.0%</span>
+                                        </div>
+                                        <div class="dl-progress-track">
+                                            <div class="dl-progress-fill" id="dl-progress-bar" style="width: 0%;">
+                                                <div class="dl-progress-glint"></div>
+                                            </div>
+                                        </div>
+                                        <div class="dl-telemetry-row">
+                                            <span id="dl-size">SIZE: --</span>
+                                            <span id="dl-speed">SPEED: --</span>
+                                            <span id="dl-eta">ETA: --</span>
+                                        </div>
+                                    </div>
+
+                                    <div class="stage-actions">
+                                        <button type="button" class="cyber-btn-danger" id="dl-cancel-btn">[✕ CANCEL / CHANGE RESOLUTION]</button>
+                                    </div>
+                                </div>
+
+                                <!-- Stage 3: Ready to Play -->
+                                <div class="stage-panel" id="stage-ready">
+                                    <div class="ready-icon-ring">✓</div>
+                                    <span class="stage-badge emerald">// STEP 03 :: BUFFER VERIFIED</span>
+                                    <h2 class="stage-title ready-title">READY TO PLAY VIDEO</h2>
+                                    <p class="stage-subtitle" id="ready-meta">720p • MP4 • HTTP 206 CHUNKED STREAM</p>
+                                    <div class="stage-actions">
+                                        <button type="button" class="cyber-btn-ready" id="ready-play-btn">▶ PLAY VIDEO NOW</button>
+                                        <button type="button" class="cyber-btn-secondary" id="ready-change-res-btn">[CHANGE RESOLUTION]</button>
+                                    </div>
+                                </div>
+
+                                <!-- Stage 4: Chunk Buffering Indicator during Playback -->
+                                <div class="stage-panel" id="stage-buffering">
+                                    <div class="cyber-spinner"></div>
+                                    <div class="loading-text" id="buffering-text">STREAMING HTTP 206 CHUNK...</div>
+                                </div>
+                            </div>
+
                             <div class="cyber-corner tl"></div>
                             <div class="cyber-corner tr"></div>
                             <div class="cyber-corner bl"></div>
@@ -229,7 +360,7 @@
 
                             <div class="video-channel-row cyber-channel-row" id="player-channel-row">
                                 <div class="channel-avatar-lg cyber-avatar-lg">
-                                    <div class="avatar-fallback" th:text="${#strings.substring(video.channel, 0, 1)}">Y</div>
+                                    <div class="avatar-fallback" th:text="${video.channel != null and !video.channel.isEmpty() ? #strings.substring(video.channel, 0, 1) : 'Y'}">Y</div>
                                 </div>
                                 <div class="channel-name-lg cyber-channel-text" id="player-channel" th:text="${video.channel}">Channel Name</div>
                             </div>
@@ -265,6 +396,10 @@
         </main>
     </div>
 
-    <script th:src="@{/js/app.js}"></script>
+    <script th:inline="javascript">
+        window.__INITIAL_FORMATS__ = /*[[${initialFormats}]]*/ null;
+        window.__PRESELECTED_RES__ = /*[[${preselectedRes}]]*/ null;
+    </script>
+    <script th:src="@{/js/app.js(v=9)}"></script>
 </body>
 </html>

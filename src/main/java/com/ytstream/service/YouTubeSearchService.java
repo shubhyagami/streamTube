@@ -127,6 +127,11 @@ public class YouTubeSearchService {
     public VideoDetail getVideoDetails(String videoId) {
         VideoDetail detail = new VideoDetail();
         detail.setId(videoId);
+        detail.setTitle("Video " + videoId);
+        detail.setChannel("Unknown");
+        detail.setViews("");
+        detail.setDuration("");
+        detail.setThumbnail("https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg");
 
         try {
             // 1. Fetch player info (title, description, duration, views)

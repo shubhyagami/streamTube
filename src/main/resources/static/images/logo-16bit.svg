@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" shape-rendering="crispEdges" role="img" aria-label="16-bit animated company logo">
+  <style>
+    .px-bob {
+      animation: bitBob 0.8s steps(2, end) infinite;
+    }
+    .px-spark-a {
+      animation: bitBlinkA 0.9s steps(1, end) infinite;
+    }
+    .px-spark-b {
+      animation: bitBlinkB 0.9s steps(1, end) infinite;
+    }
+    .px-eq-1 {
+      animation: eqStep1 0.6s steps(1, end) infinite;
+    }
+    .px-eq-2 {
+      animation: eqStep2 0.6s steps(1, end) infinite;
+    }
+    .px-eq-3 {
+      animation: eqStep3 0.6s steps(1, end) infinite;
+    }
+    .px-scan {
+      animation: scanSweep 1.6s steps(8, end) infinite;
+    }
+    @keyframes bitBob {
+      0%, 49% { transform: translateY(0px); }
+      50%, 100% { transform: translateY(-1px); }
+    }
+    @keyframes bitBlinkA {
+      0%, 45% { opacity: 1; }
+      46%, 100% { opacity: 0.15; }
+    }
+    @keyframes bitBlinkB {
+      0%, 45% { opacity: 0.15; }
+      46%, 90% { opacity: 1; }
+      91%, 100% { opacity: 0.15; }
+    }
+    @keyframes eqStep1 {
+      0%, 33% { transform: translateY(0px); }
+      34%, 66% { transform: translateY(-1px); }
+      67%, 100% { transform: translateY(-2px); }
+    }
+    @keyframes eqStep2 {
+      0%, 33% { transform: translateY(-2px); }
+      34%, 66% { transform: translateY(0px); }
+      67%, 100% { transform: translateY(-1px); }
+    }
+    @keyframes eqStep3 {
+      0%, 33% { transform: translateY(-1px); }
+      34%, 66% { transform: translateY(-2px); }
+      67%, 100% { transform: translateY(0px); }
+    }
+    @keyframes scanSweep {
+      0% { transform: translateY(0px); opacity: 0.7; }
+      100% { transform: translateY(12px); opacity: 0.15; }
+    }
+  </style>
+
+  <!-- Outer 16-bit dark outline -->
+  <rect x="3" y="2" width="18" height="1" fill="#090a14"/>
+  <rect x="2" y="3" width="1" height="18" fill="#090a14"/>
+  <rect x="21" y="3" width="1" height="17" fill="#090a14"/>
+  <rect x="3" y="21" width="17" height="1" fill="#090a14"/>
+  <rect x="20" y="20" width="1" height="1" fill="#090a14"/>
+
+  <!-- 16-bit Metallic Bevel Chassis -->
+  <rect x="3" y="3" width="18" height="17" fill="#2a325c"/>
+  <rect x="3" y="3" width="18" height="1" fill="#6879bd"/>
+  <rect x="3" y="3" width="1" height="17" fill="#6879bd"/>
+  <rect x="4" y="20" width="16" height="1" fill="#161a30"/>
+  <rect x="20" y="4" width="1" height="16" fill="#161a30"/>
+
+  <!-- Inner CRT Screen -->
+  <rect x="4" y="4" width="16" height="15" fill="#070913"/>
+  <rect x="4" y="4" width="16" height="1" fill="#007799"/>
+  <rect x="4" y="18" width="16" height="1" fill="#0f152b"/>
+
+  <!-- Subtle 16-bit Scanline Highlight -->
+  <g class="px-scan">
+    <rect x="5" y="5" width="14" height="1" fill="#00f0ff" opacity="0.28"/>
+  </g>
+
+  <!-- Corner Status LEDs -->
+  <rect x="5" y="5" width="1" height="1" fill="#00f0ff" class="px-spark-a"/>
+  <rect x="18" y="5" width="1" height="1" fill="#ff003c" class="px-spark-b"/>
+
+  <!-- Animated 16-bit Shaded Play Emblem -->
+  <g class="px-bob">
+    <!-- Cyan drop-shadow pixels -->
+    <rect x="9" y="7" width="1" height="9" fill="#007799"/>
+    <rect x="10" y="8" width="2" height="7" fill="#00c4e0"/>
+    <rect x="12" y="9" width="2" height="5" fill="#00c4e0"/>
+    <rect x="14" y="10" width="2" height="3" fill="#00f0ff"/>
+    <rect x="16" y="11" width="1" height="1" fill="#a8fbff"/>
+
+    <!-- Main 16-bit Kiroshi Yellow Play Sprite -->
+    <rect x="8" y="6" width="1" height="9" fill="#fff99d"/>
+    <rect x="9" y="7" width="2" height="7" fill="#fcee0a"/>
+    <rect x="11" y="8" width="2" height="5" fill="#fcee0a"/>
+    <rect x="13" y="9" width="2" height="3" fill="#fcee0a"/>
+    <rect x="15" y="10" width="1" height="1" fill="#fff99d"/>
+    <!-- Bottom bevel shadow on triangle -->
+    <rect x="9" y="14" width="1" height="1" fill="#b58900"/>
+    <rect x="10" y="13" width="2" height="1" fill="#b58900"/>
+    <rect x="12" y="12" width="2" height="1" fill="#b58900"/>
+    <rect x="14" y="11" width="1" height="1" fill="#b58900"/>
+  </g>
+
+  <!-- Animated 16-bit Pixel Sparkles -->
+  <g class="px-spark-a">
+    <rect x="16" y="6" width="1" height="1" fill="#00f0ff"/>
+    <rect x="17" y="7" width="1" height="1" fill="#a8fbff"/>
+  </g>
+  <g class="px-spark-b">
+    <rect x="6" y="12" width="1" height="1" fill="#ff003c"/>
+    <rect x="17" y="13" width="1" height="1" fill="#fcee0a"/>
+  </g>
+
+  <!-- Animated 16-bit Pixel Audio Equalizer Bars (bottom screen) -->
+  <rect x="6" y="17" width="2" height="1" fill="#00f0ff" class="px-eq-1"/>
+  <rect x="9" y="17" width="2" height="1" fill="#00ff66" class="px-eq-2"/>
+  <rect x="12" y="17" width="2" height="1" fill="#fcee0a" class="px-eq-3"/>
+  <rect x="15" y="17" width="2" height="1" fill="#ff003c" class="px-eq-1"/>
+</svg>

@@ -26,6 +26,9 @@
 - **🐧 Linux & Android Termux Ready**:
   - Targets Java 17+ bytecode for universal compatibility.
   - Auto-detects `yt-dlp` and `ffmpeg` from system `$PATH`.
+- **🖥️ Standalone Desktop Control GUI**:
+  - One self-contained `streamtube-gui.jar` (Swing, zero dependencies).
+  - Start / Stop / Restart the server, live log tail, status + uptime, log export.
 
 ---
 
@@ -68,6 +71,36 @@ java -jar yt-stream.jar
 # Run using the bundled local binaries in bin/
 java -jar yt-stream.jar
 ```
+
+---
+
+## 🖥️ Desktop Control GUI (standalone launcher)
+
+A dependency-free Swing window that starts, stops and restarts the server, tails its log
+live, and works as a double-clickable jar (`streamtube-gui.jar`).
+
+```powershell
+# Build (needs any JDK 17+, no Maven)
+.\build-gui.ps1          # Linux/macOS: ./build-gui.sh
+
+# Run
+java -jar streamtube-gui.jar     # or double-click start-gui.bat
+
+# Smoke test without opening a window
+java -jar streamtube-gui.jar --selftest
+```
+
+- **START / STOP / RESTART** — launches `java -jar yt-stream.jar --server.port=<port>`,
+  kills the whole process tree (server + yt-dlp + ffmpeg) on stop.
+- **LIVE LOG** — tails `logs/server-*.log` with timestamps, auto-scroll, line cap,
+  `SAVE LOG` to export the current view.
+- **STATUS BAR** — `STOPPED` / `STARTING` / `ONLINE` / `EXTERNAL` (port occupied by an
+  instance this launcher does not own) plus uptime and JVM info.
+- **Standalone** — no Maven, no third-party jars: plain JDK classes only. It auto-detects
+  `yt-stream.jar`, remembers the path/port/JVM args in `streamtube-gui.properties`, and
+  prepends the local `bin/` folder to `PATH` so bundled `yt-dlp`/`ffmpeg` are found.
+- **Extras** — drag & drop a jar onto the window, `OPEN` jumps to the web UI, exit asks
+  whether the running server should be stopped or left online.
 
 ---
 

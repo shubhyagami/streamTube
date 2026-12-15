@@ -71,12 +71,12 @@ public class StreamProxyService {
         }
 
         // 2. Check system PATH (standard on Linux & Termux: pkg install yt-dlp or pip install yt-dlp)
-        if (isExecutableAvailable("yt-dlp")) {
+        if (isExecutableAvailable("yt-dlp", "--version")) {
             resolvedYtdlp = "yt-dlp";
             log.info("Found yt-dlp in system PATH");
             return resolvedYtdlp;
         }
-        if (isExecutableAvailable("yt-dlp.exe")) {
+        if (isExecutableAvailable("yt-dlp.exe", "--version")) {
             resolvedYtdlp = "yt-dlp.exe";
             log.info("Found yt-dlp.exe in system PATH");
             return resolvedYtdlp;
@@ -124,7 +124,7 @@ public class StreamProxyService {
         }
 
         // 2. Check system PATH (standard on Linux/Termux: pkg install ffmpeg / apt install ffmpeg)
-        if (isExecutableAvailable("ffmpeg")) {
+        if (isExecutableAvailable("ffmpeg", "-version")) {
             resolvedFfmpeg = "ffmpeg";
             log.info("Found ffmpeg in system PATH");
             return resolvedFfmpeg;
@@ -152,10 +152,13 @@ public class StreamProxyService {
         return null;
     }
 
-    private boolean isExecutableAvailable(String command) {
+    private boolean isExecutableAvailable(String command, String versionFlag) {
         try {
-            Process process = new ProcessBuilder(command, "--version").start();
-            boolean finished = process.waitFor(2, TimeUnit.SECONDS);
+            ProcessBuilder pb = new ProcessBuilder(command, versionFlag);
+            pb.redirectErrorStream(true);
+            Process process = pb.start();
+            process.getInputStream().transferTo(OutputStream.nullOutputStream());
+            boolean finished = process.waitFor(3, TimeUnit.SECONDS);
             return finished && process.exitValue() == 0;
         } catch (Exception e) {
             return false;

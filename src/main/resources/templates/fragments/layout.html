@@ -3,27 +3,32 @@
 <head th:fragment="head(title)">
     <meta charset="UTF-8"/>
     <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <meta name="app-base" th:content="@{/}"/>
     <title th:text="${title}">CYBER//STREAM 2077</title>
     <meta name="description" content="Cyberpunk 2077 YouTube proxy streaming engine. Neural link, chunked byte-range proxy, zero restrictions."/>
-    <!-- Cyberpunk 2077 Typography -->
+    <!-- Cyberpunk 2077 + 16-Bit Pixel Typography -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800;900&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
-    <link rel="stylesheet" th:href="@{/css/style.css}"/>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>"/>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800;900&family=Press+Start+2P&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+    <link rel="stylesheet" th:href="@{/css/style.css(v=10)}"/>
+    <link rel="icon" type="image/svg+xml" th:href="@{/images/logo-16bit.svg(v=10)}"/>
 </head>
 <body>
 
     <!-- Cyberpunk HUD Navbar Fragment -->
-    <nav th:fragment="navbar" class="navbar" id="navbar">
+    <th:block th:fragment="navbar">
+    <nav class="navbar" id="navbar">
         <div class="nav-hud-left">
-            <a th:href="@{/}" class="logo" id="logo-btn">
-                <div class="logo-cyber-icon">
-                    <span class="icon-symbol">▲</span>
+            <a th:href="@{/}" class="logo logo-16bit" id="logo-btn">
+                <div class="logo-16bit-frame">
+                    <img th:src="@{/images/logo-16bit.svg(v=10)}" class="logo-16bit-sprite" th:alt="${brandName} + ' 16-bit logo'" width="38" height="38"/>
                 </div>
                 <div class="logo-text-wrap">
-                    <span class="logo-text">CYBER//STREAM</span>
-                    <span class="logo-subtext">NC-OS v2.077</span>
+                    <div class="logo-text-line">
+                        <span class="logo-text" th:text="${brandName}" th:attr="data-text=${brandName}">CYBER//STREAM</span>
+                        <span class="logo-16bit-cursor" aria-hidden="true"></span>
+                    </div>
+                    <span class="logo-subtext" th:text="${brandTagline}">STREAMTUBE // 16-BIT</span>
                 </div>
             </a>
             <div class="nav-status-chip">
@@ -59,10 +64,63 @@
         </div>
 
         <div class="nav-hud-right">
+            <button type="button" class="nav-cache-btn" id="open-cache-modal-btn" title="View Video History &amp; Manage Cache">
+                <span>📁 HISTORY &amp; CACHE</span>
+                <span class="nav-cache-size" id="nav-cache-size">--</span>
+            </button>
             <div class="cyber-badge-node">PROXY: ACTIVE</div>
             <div class="cyber-badge-port">SYS://8080</div>
         </div>
     </nav>
+
+    <!-- Cache & History HUD Modal -->
+    <div class="cyber-modal-backdrop" id="cache-history-modal" aria-hidden="true">
+        <div class="cyber-modal-dialog" role="dialog" aria-labelledby="cache-modal-title">
+            <div class="cyber-modal-header">
+                <div>
+                    <div class="stage-badge">// STORAGE.VAULT &amp; PLAYBACK LOG</div>
+                    <h2 class="cyber-modal-title" id="cache-modal-title">VIDEO HISTORY &amp; CACHE MANAGER</h2>
+                </div>
+                <button type="button" class="cyber-modal-close" id="close-cache-modal-btn" title="Close">[✕ CLOSE]</button>
+            </div>
+
+            <div class="cache-summary-bar">
+                <div class="cache-stat-group">
+                    <div class="cache-stat-item">
+                        <span class="cache-stat-label">DOWNLOADED CACHE:</span>
+                        <span class="cache-stat-val highlight-yellow" id="cache-total-size">0 B</span>
+                    </div>
+                    <div class="cache-stat-item">
+                        <span class="cache-stat-label">CACHED FILES:</span>
+                        <span class="cache-stat-val" id="cache-file-count">0</span>
+                    </div>
+                </div>
+                <div class="cache-actions-group">
+                    <button type="button" class="cyber-btn-primary" id="clear-cache-only-btn" title="Delete all cached MP4 files to free disk space (keeps history list)">
+                        🧹 REMOVE CACHE (FREE SPACE)
+                    </button>
+                    <button type="button" class="cyber-btn-danger" id="clear-all-history-btn" title="Delete all downloaded files and clear entire video history">
+                        🗑 CLEAR ALL HISTORY &amp; DATA
+                    </button>
+                </div>
+            </div>
+
+            <div class="cache-feedback" id="cache-feedback" style="display:none;"></div>
+
+            <div class="history-list-wrap" id="history-list-wrap">
+                <div class="history-loading" id="history-loading">
+                    <div class="cyber-spinner"></div>
+                    <div class="loading-text">READING CACHE &amp; HISTORY VAULT...</div>
+                </div>
+                <div class="history-empty" id="history-empty" style="display:none;">
+                    <div class="empty-title">NO VIDEO HISTORY YET</div>
+                    <div class="empty-subtitle">Downloaded videos will appear here so you can replay or free space anytime.</div>
+                </div>
+                <div class="history-list" id="history-list" style="display:none;"></div>
+            </div>
+        </div>
+    </div>
+    </th:block>
 
 </body>
 </html>
