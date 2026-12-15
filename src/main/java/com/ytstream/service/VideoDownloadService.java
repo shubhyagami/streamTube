@@ -347,9 +347,9 @@ public class VideoDownloadService {
         log.info("Scanning available resolutions for {} using [{}]", videoId, ytdlp);
 
         String[] clientProfiles = new String[] {
-                null,                       // default yt-dlp web/ejs client (all resolutions 144p..4K)
-                "youtube:player_client=android_vr,tv,mweb",
-                "youtube:player_client=ios,android,web"
+                null,                       // default yt-dlp web/ejs client (supports cookies + all resolutions)
+                "youtube:player_client=mweb,web",
+                "youtube:player_client=tv,web"
         };
 
         String lastErr = "";
@@ -1615,7 +1615,7 @@ public class VideoDownloadService {
         try (Stream<Path> files = Files.list(cacheDir)) {
             for (Path p : files.toList()) {
                 String name = p.getFileName().toString();
-                if (name.equals("history.json")) continue;
+                if (name.equals("history.json") || name.equals("cookies.txt") || name.equals("yt_cookies.txt")) continue;
                 if (Files.isDirectory(p)) {
                     deleteDirectoryQuietly(p);
                 } else if (Files.isRegularFile(p)) {

@@ -188,11 +188,10 @@ public class StreamProxyService {
      * (YTDLP_COOKIES_PATH, /etc/secrets/cookies.txt, YTDLP_COOKIES_B64, or YTDLP_COOKIES).
      */
     public synchronized String getCookiesFilePath() {
-        if (checkedCookies) {
-            if (resolvedCookiesPath != null && new File(resolvedCookiesPath).exists()) {
-                return resolvedCookiesPath;
-            }
+        if (resolvedCookiesPath != null && new File(resolvedCookiesPath).isFile() && new File(resolvedCookiesPath).length() > 0) {
+            return resolvedCookiesPath;
         }
+        resolvedCookiesPath = null;
         checkedCookies = true;
 
         List<String> fileCandidates = new ArrayList<>();
@@ -222,14 +221,14 @@ public class StreamProxyService {
             String rawCookies = System.getenv("YTDLP_COOKIES");
             String content = null;
             if (rawB64 != null && !rawB64.isBlank()) {
-                content = new String(Base64.getDecoder().decode(rawB64.trim()), StandardCharsets.UTF_8);
+                content = new String(Base64.getMimeDecoder().decode(rawB64.trim()), StandardCharsets.UTF_8);
             } else if (rawCookies != null && !rawCookies.isBlank()) {
-                content = rawCookies;
+                content = (!rawCookies.contains("\n") && rawCookies.contains("\\n"))
+                        ? rawCookies.replace("\\r\\n", "\n").replace("\\n", "\n")
+                        : rawCookies;
             }
             if (content != null && !content.isBlank()) {
-                Path cacheDir = Path.of("cache").toAbsolutePath().normalize();
-                Files.createDirectories(cacheDir);
-                Path target = cacheDir.resolve("yt_cookies.txt");
+                Path target = Path.of(System.getProperty("java.io.tmpdir"), "ytstream_cookies.txt").toAbsolutePath().normalize();
                 Files.writeString(target, content, StandardCharsets.UTF_8);
                 resolvedCookiesPath = target.toString();
                 log.info("Loaded yt-dlp cookies from environment variable into {}", resolvedCookiesPath);
